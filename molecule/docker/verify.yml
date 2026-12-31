@@ -1,0 +1,128 @@
+---
+# Verify sa-node: runtime presence, version family pin, npm sanity and the
+# GOLD script round-trip (node writes a unique payload to a file, reads it
+# back and prints its sha256 — asserted against an independently computed
+# expected hash from the control side).
+- name: Verify sa-node installation
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    # verify is a separate play — role defaults are NOT loaded here
+    # (see sa-redis verify-var-precedence lesson), hence the default.
+    verify_nodejs_family: "{{ (nodejs_version | default('26.x')).split('.')[0] }}"
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert nodejs package present
+      ansible.builtin.assert:
+        that:
+          - "'nodejs' in ansible_facts.packages"
+        fail_msg: "nodejs package is not installed"
+        success_msg: "nodejs package is installed"
+
+    - name: Verify | node --version runs
+      ansible.builtin.command: node --version
+      changed_when: false
+      register: node_version
+
+    - name: Verify | Report observed node version
+      ansible.builtin.debug:
+        msg: "observed node {{ node_version.stdout | trim }} on {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_os_family }})"
+
+    - name: Verify | Assert node major matches the pinned family (NodeSource platforms)
+      ansible.builtin.assert:
+        that:
+          - (node_version.stdout | trim | regex_replace('^v', '')).split('.')[0] == verify_nodejs_family
+        fail_msg: "node major {{ node_version.stdout | trim }} does not match pinned family {{ verify_nodejs_family }}.x"
+        success_msg: "node major matches pinned family {{ verify_nodejs_family }}.x"
+      when: ansible_os_family != 'Alpine'
+
+    # Alpine is repo-tracked per the version policy: the role installs what
+    # the Alpine main repo of the box ships (no NodeSource pin), so the
+    # assert proves binary <-> installed package consistency.
+    - name: Verify | Assert node matches installed Alpine main package version
+      ansible.builtin.assert:
+        that:
+          - node_version.stdout | trim | regex_replace('^v', '') == (ansible_facts.packages['nodejs'][0].version | regex_replace('-r[0-9]+$', ''))
+        fail_msg: "node {{ node_version.stdout | trim }} does not match Alpine package {{ ansible_facts.packages['nodejs'][0].version }}"
+        success_msg: "node binary matches Alpine main repo package {{ ansible_facts.packages['nodejs'][0].version }} (repo-tracked)"
+      when: ansible_os_family == 'Alpine'
+
+    - name: Verify | npm --version runs
+      ansible.builtin.command: npm --version
+      changed_when: false
+      register: npm_version
+
+    - name: Verify | Assert npm version is parseable
+      ansible.builtin.assert:
+        that:
+          - npm_version.stdout | trim is match('^[0-9]+\.[0-9]+\.[0-9]+')
+        fail_msg: "npm --version output '{{ npm_version.stdout | trim }}' is not parseable"
+        success_msg: "npm {{ npm_version.stdout | trim }} is parseable"
+
+    # --- GOLD: node actually executes real code (runtime + fs + crypto) ---
+    - name: Verify | Generate unique gold payload
+      ansible.builtin.set_fact:
+        gold_payload: "sa-node-gold-{{ inventory_hostname }}-{{ ansible_date_time.iso8601 }}-{{ 100000 | random }}"
+
+    - name: Verify | Compute expected sha256 on the control side
+      ansible.builtin.set_fact:
+        gold_expected_hash: "{{ gold_payload | hash('sha256') }}"
+
+    - name: Verify | GOLD run real node code (fs write/read round-trip + sha256)
+      ansible.builtin.command:
+        argv:
+          - node
+          - -e
+          - >-
+            const fs = require('fs');
+            const crypto = require('crypto');
+            const payload = process.argv[1];
+            const f = process.argv[2];
+            fs.writeFileSync(f, payload);
+            const roundtrip = fs.readFileSync(f, 'utf8');
+            if (roundtrip !== payload) { console.error('fs round-trip mismatch'); process.exit(2); }
+            process.stdout.write(crypto.createHash('sha256').update(roundtrip).digest('hex'));
+            fs.unlinkSync(f);
+          - "{{ gold_payload }}"
+          - "/tmp/sa-node-gold-{{ inventory_hostname }}.txt"
+      changed_when: false
+      register: gold_run
+
+    - name: Verify | Report gold round-trip result
+      ansible.builtin.debug:
+        msg: "GOLD ok: node fs round-trip of '{{ gold_payload }}' hashes to {{ gold_run.stdout | trim }} (expected {{ gold_expected_hash }})"
+
+    - name: Verify | Assert gold hash equals the independently computed value
+      ansible.builtin.assert:
+        that:
+          - gold_run.stdout | trim == gold_expected_hash
+        fail_msg: "node sha256 {{ gold_run.stdout | trim }} != control-side expected {{ gold_expected_hash }}"
+        success_msg: "node computed sha256 matches control-side sha256 — real execution proven"
+
+    - name: Verify | Clean up gold temp file
+      ansible.builtin.file:
+        path: "/tmp/sa-node-gold-{{ inventory_hostname }}.txt"
+        state: absent
+
+    # --- npm sanity: a role-managed global package is executable ---
+    - name: Verify | Global npm tool yarn is executable
+      ansible.builtin.command: yarn --version
+      changed_when: false
+      register: yarn_version
+      when: option_install_default_packages | default(true) | bool
+
+    - name: Verify | Assert yarn version parseable
+      ansible.builtin.assert:
+        that:
+          - yarn_version.stdout | trim is match('^[0-9]+')
+        fail_msg: "yarn --version output '{{ yarn_version.stdout | trim }}' not parseable"
+        success_msg: "global npm tool yarn {{ yarn_version.stdout | trim }} executable"
+      when: yarn_version is not skipped
