@@ -1,6 +1,22 @@
 ---
-# defaults file for sa-node-role
+# sa-node — Node.js runtime from NodeSource major-family repos
+# (Debian/Ubuntu + EL) and Alpine main packages.
+#
+# Interface (preserved from the legacy role):
+#   nodejs_version: "<major>.x" family pin (repo tracks the major,
+#     packages float with NodeSource point releases) — or an exact
+#     "M.m.p" version (Debian family: installed as M.m.p-1nodesource1).
+#   option_install_default_packages: true installs the global npm tools
+#     listed in nodejs_global_packages (legacy hardcoded gulp/bower/grunt/
+#     grunt-cli/david — bower and david are dead projects, list modernized;
+#     npm is no longer self-updated, NodeSource ships a current npm bundled
+#     with nodejs).
   root_dir: "{{ role_path }}"
   role_dir: "{{ role_path }}"
-  nodejs_version: "6.x" # 0.10 0.12 4.x 5.x 6.x 7.x
+  nodejs_version: "26.x" # NodeSource recommended LTS (setup_lts.x -> 26.x, "Lithium"); bumped from legacy default 6.x (EOL 2019)
+  nodejs_supported_majors: [18, 20, 22, 24, 26]
   option_install_default_packages: False
+  nodejs_global_packages:
+    - gulp
+    - grunt-cli
+    - yarn

@@ -1,0 +1,4 @@
+---
+# molecule default vars for sa-node — intentionally light: the role's own
+# defaults (nodejs_version: "26.x") are the pin under test; the converge
+# play flips option_install_default_packages via include_role vars.
